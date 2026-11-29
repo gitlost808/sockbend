@@ -1,0 +1,17 @@
+# Bent results
+out/
+
+# Personal input images dropped in the project root (docs/ stays tracked)
+/*.jpg
+/*.jpeg
+/*.png
+/*.webp
+/*.gif
+/*.bmp
+/*.tif
+/*.tiff
+/*.raw
+/*.mp4
+/*.webm
+
+__pycache__/
