@@ -69,3 +69,8 @@ much richer colour damage.
 - [plexus: SoX image-bending shell script](https://gist.github.com/plexus/f297cc875191d785eccadd093ec6c006)
 - [Smith College: databending with Audacity](https://sites.smith.edu/project-resources/?p=2822)
 - [Nick Briz: databending BMP files](https://nickbriz.com/databending101/bmp.html)
+
+## License
+
+[0BSD](LICENSE): use it for anything, no attribution needed. The ImageMagick logo
+shown in `docs/sheet.png` belongs to the ImageMagick project and is not covered.
