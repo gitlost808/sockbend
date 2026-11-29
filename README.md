@@ -9,7 +9,8 @@ Experiments in circuit-bending images in software.
 ./bend.py -h                                 # all effects and options
 ```
 
-Needs Python with numpy, ImageMagick 7, ffmpeg and fontconfig (for sheet labels).
+Needs Python with numpy, ImageMagick 7, ffmpeg (with libx264 and libwebp for MP4
+and WebP) and fontconfig (for sheet labels).
 Results go to `out/`. The same seed and settings repeat a result.
 
 ![Each effect applied to ImageMagick's built-in logo](docs/sheet.png)
@@ -25,6 +26,28 @@ much richer colour damage.
 | Digital circuit faults | Data lines, address lines, clock, memory | `stuck-bit` `cross-wires` `address-swap` `feedback` `clock-drift` `bit-rot` | Posterised colour, scrambled blocks, shear |
 | Analog video faults | Sync and chroma of a TV-like signal (approximated) | `desync` `composite` | Fringes, tearing, hue drift |
 | Compressed data | JPEG scan bytes | `jpeg-rot` | Block shifts and colour casts that run downward |
+
+## Animation
+
+![Echo and channel desync with the picture scrolling through them](docs/loop.gif)
+
+```sh
+./bend.py photo.jpg echo --animate rate
+./bend.py photo.jpg composite desync --animate scroll --animate amount -o out/loop.mp4
+```
+
+The output is a loop: GIF by default, or `.webp` / `.mp4` from the `-o` name.
+
+| `--animate` | What changes | Works on |
+|---|---|---|
+| `scroll` (default) | The picture moves through the damage | All but `stuck-bit`, `cross-wires`, `desync` |
+| `amount` | Faults swell and fade | Circuit and video faults, `jpeg-rot` |
+| `rate` | Delays stretch and shrink | Audio effects except `crush`, `reverse` |
+| `seed` | New random faults in each frame (stutter) | Circuit and video faults, `jpeg-rot` |
+
+Repeat `--animate` to combine them. `--frames` (default 24) and `--fps` (default
+12) set the length. Animations are shrunk to 480 px unless `--max-side` says
+otherwise. The script warns if nothing moves.
 
 ## Things to play with
 

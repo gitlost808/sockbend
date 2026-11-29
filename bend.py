@@ -4,11 +4,14 @@
     ./bend.py photo.jpg echo                    one effect
     ./bend.py photo.jpg desync echo stuck-bit   chain, applied left to right
     ./bend.py photo.jpg --sheet                 every effect on one contact sheet
+    ./bend.py photo.jpg echo --animate rate     looping GIF (also -o x.webp, -o x.mp4)
 """
 import argparse
+import copy
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -165,6 +168,10 @@ def composite(img, rng, k):
 
 # --- 4. Compressed-data faults ----------------------------------------------
 
+class Undecodable(Exception):
+    pass
+
+
 def jpeg_rot(img, rng, k):
     """Overwrite a few bytes of JPEG scan data; one hit smears everything after it."""
     h, w, _ = img.shape
@@ -182,7 +189,7 @@ def jpeg_rot(img, rng, k):
         p = subprocess.run(["magick", "jpeg:-", "-depth", "8", "rgb:-"],
                            input=bytes(data), capture_output=True)
     if len(p.stdout) != img.size:
-        sys.exit("jpeg-rot: damaged beyond decoding, try another --seed or a lower --amount")
+        raise Undecodable("jpeg-rot: damaged beyond decoding, try another --seed or a lower --amount")
     return np.frombuffer(p.stdout, np.uint8).reshape(h, w, 3).copy()
 
 
@@ -192,10 +199,75 @@ FAULTS = {f.__name__.replace("_", "-"): f for f in (
 
 
 def bend(img, chain, o):
-    rng = np.random.default_rng(o.seed)
-    for name in chain:
+    for step, name in enumerate(chain):
+        # One generator per step: how much one step draws must not disturb the next.
+        rng = np.random.default_rng([o.seed, step])
         img = audio(img, name, o) if name in AUDIO else FAULTS[name](img, rng, o.amount)
     return img
+
+
+# --- Animation --------------------------------------------------------------
+
+KNOBS = {
+    "scroll": "the picture moves through the damage",
+    "amount": "circuit faults swell and fade",
+    "rate": "audio delays stretch and shrink",
+    "seed": "different wires get hit in every frame",
+}
+
+
+def frame(img, chain, o, i):
+    """Frame i of a loop o.frames long."""
+    t = i / o.frames
+    f = copy.copy(o)
+    if "amount" in o.animate:
+        f.amount = o.amount * (0.55 - 0.45 * np.cos(2 * np.pi * t))
+    if "rate" in o.animate:
+        f.rate = max(1, round(o.rate * (1 + 0.4 * np.sin(2 * np.pi * t))))
+    if "seed" in o.animate:
+        f.seed = o.seed + i
+    shift = round(t * len(img)) if "scroll" in o.animate else 0
+    return np.roll(bend(np.roll(img, shift, axis=0), chain, f), -shift, axis=0)
+
+
+def render(img, chain, o):
+    def attempt(i):
+        try:
+            return frame(img, chain, o, i)
+        except Undecodable:
+            return None
+
+    with ThreadPoolExecutor() as pool:
+        frames = list(pool.map(attempt, range(o.frames)))
+    good = [f for f in frames if f is not None]
+    if not good:
+        sys.exit("jpeg-rot: no frame could be decoded, try another --seed or a lower --amount")
+    if len(good) < len(frames):
+        print(f"{len(frames) - len(good)} undecodable frame(s) repeat a neighbour", file=sys.stderr)
+    # Hold the last good picture over a gap.
+    last = good[-1]
+    for i, f in enumerate(frames):
+        last = frames[i] = last if f is None else f
+    if all(np.array_equal(f, frames[0]) for f in frames):
+        print("warning: nothing moves; try another --animate knob", file=sys.stderr)
+    return frames
+
+
+ENCODERS = {
+    ".gif": ["-vf", "split[a][b];[a]palettegen[p];[b][p]paletteuse", "-loop", "0"],
+    ".webp": ["-c:v", "libwebp_anim", "-quality", "80", "-loop", "0"],
+    # H.264 in yuv420p needs even dimensions.
+    ".mp4": ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-crf", "18",
+             "-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+}
+
+
+def save_animation(frames, path, fps):
+    h, w, _ = frames[0].shape
+    run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+         "-s", f"{w}x{h}", "-r", str(fps), "-i", "pipe:0",
+         *ENCODERS[path.suffix.lower()], str(path)],
+        b"".join(f.tobytes() for f in frames))
 
 
 def main():
@@ -207,7 +279,13 @@ def main():
     p.add_argument("-o", "--output", help="output file (default: out/<name>-<effects>-s<seed>.png)")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--amount", type=float, default=1.0, help="strength of circuit faults (default 1)")
-    p.add_argument("--max-side", type=int, default=1600, help="shrink larger inputs (default 1600)")
+    p.add_argument("--max-side", type=int, help="shrink larger inputs (default 1600, animations 480)")
+    m = p.add_argument_group("animation")
+    m.add_argument("--animate", action="append", choices=KNOBS, metavar="KNOB",
+                   help="what changes over time, repeatable: "
+                   + "; ".join(f"{k} ({v})" for k, v in KNOBS.items()))
+    m.add_argument("--frames", type=int, help="frames per loop (default 24; implies --animate scroll)")
+    m.add_argument("--fps", type=int, default=12)
     g = p.add_argument_group("audio effects: how the bytes are read")
     g.add_argument("--rate", type=int, default=44100, help="sample rate; changes delay lengths in pixels")
     g.add_argument("--format", choices=["u8", "mulaw", "alaw", "s16le"], default="u8")
@@ -223,27 +301,48 @@ def main():
     if o.amount <= 0:
         p.error("--amount must be above 0")
 
-    img = load(o.image, o.max_side)
+    animated = o.animate is not None or o.frames is not None
+    if animated:
+        o.animate = o.animate or ["scroll"]
+        o.frames = 24 if o.frames is None else o.frames
+        if o.sheet:
+            p.error("--sheet makes a still image; drop --animate and --frames")
+        if o.frames < 2 or o.fps < 1:
+            p.error("--frames must be 2 or more and --fps 1 or more")
+    suffix = Path(o.output).suffix.lower() if o.output else ""
+    if animated and o.output and suffix not in ENCODERS:
+        p.error(f"animations can be saved as: {' '.join(ENCODERS)}")
+    if not animated and suffix == ".mp4":
+        p.error(".mp4 needs --animate or --frames")
+
+    img = load(o.image, o.max_side or (480 if animated else 1600))
     stem = Path(o.image.rstrip(":")).stem
     tag = "sheet" if o.sheet else "+".join(o.effects)
-    out = Path(o.output or f"out/{stem}-{tag}-s{o.seed}.png")
+    default = f"out/{stem}-{tag}-s{o.seed}"
+    default += f"-{'+'.join(o.animate)}.gif" if animated else ".png"
+    out = Path(o.output or default)
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    if not o.sheet:
-        save(bend(img, o.effects, o), out)
-    else:
-        with tempfile.TemporaryDirectory() as d:
-            tiles = []
-            for name in ["original", *AUDIO, *FAULTS]:
-                tile = Path(d, f"{name}.png")
-                save(img if name == "original" else bend(img, [name], o), tile)
-                tiles += ["-label", name, str(tile)]
-            h, w, _ = img.shape
-            cell = f"400x{max(1, min(400, round(400 * h / w)))}+6+6"
-            # Some ImageMagick installs have no usable default font, so ask fontconfig.
-            font = run(["fc-match", "-f", "%{file}", "sans"]).decode()
-            run(["magick", "montage", "-font", font, "-pointsize", "18", "-fill", "#eee",
-                 "-background", "#111", *tiles, "-tile", "4x", "-geometry", cell, str(out)])
+    try:
+        if animated:
+            save_animation(render(img, o.effects, o), out, o.fps)
+        elif not o.sheet:
+            save(bend(img, o.effects, o), out)
+        else:
+            with tempfile.TemporaryDirectory() as d:
+                tiles = []
+                for name in ["original", *AUDIO, *FAULTS]:
+                    tile = Path(d, f"{name}.png")
+                    save(img if name == "original" else bend(img, [name], o), tile)
+                    tiles += ["-label", name, str(tile)]
+                h, w, _ = img.shape
+                cell = f"400x{max(1, min(400, round(400 * h / w)))}+6+6"
+                # Some ImageMagick installs have no usable default font, so ask fontconfig.
+                font = run(["fc-match", "-f", "%{file}", "sans"]).decode()
+                run(["magick", "montage", "-font", font, "-pointsize", "18", "-fill", "#eee",
+                     "-background", "#111", *tiles, "-tile", "4x", "-geometry", cell, str(out)])
+    except Undecodable as e:
+        sys.exit(str(e))
     print(out)
 
 

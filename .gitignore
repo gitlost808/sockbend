@@ -11,5 +11,7 @@ out/
 /*.tif
 /*.tiff
 /*.raw
+/*.mp4
+/*.webm
 
 __pycache__/
