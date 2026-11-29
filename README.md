@@ -49,6 +49,8 @@ much richer colour damage.
   ```sh
   magick in.png -depth 8 rgb:body.raw
   sox -t raw -r 44100 -e unsigned -b 8 -c 1 body.raw -t raw bent.raw reverb 60
+  # The result must be exactly as long as the original: trim, or pad with zeros.
+  truncate -s "$(stat -c %s body.raw)" bent.raw
   magick -size "$(magick identify -format %wx%h in.png)" -depth 8 rgb:bent.raw out.png
   ```
 
